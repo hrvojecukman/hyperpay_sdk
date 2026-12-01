@@ -12,6 +12,11 @@ class _FakeBackend implements TuaCheckoutBackend {
   String? failureMessage;
   int _get = 0;
 
+  /// What the post-error check (`withTransaction`) answers; `'none'` keeps
+  /// today's behaviour.
+  String? transaction = 'none';
+  bool throwOnTransactionRead = false;
+
   TuaCheckout _checkout(String id, String paymentId) =>
       TuaCheckout(checkoutId: id, brands: const ['VISA'], paymentId: paymentId);
 
@@ -28,7 +33,22 @@ class _FakeBackend implements TuaCheckoutBackend {
   }
 
   @override
-  Future<TuaPayment> getPayment(String paymentId, {String? locale}) async {
+  Future<TuaPayment> getPayment(
+    String paymentId, {
+    String? locale,
+    bool withTransaction = false,
+  }) async {
+    if (withTransaction) {
+      calls.add('get $paymentId tx');
+      if (throwOnTransactionRead) {
+        throw TuaBackendException(503, 'unavailable');
+      }
+      return TuaPayment(
+        paymentId: paymentId,
+        status: 'processing',
+        hyperpayTransaction: transaction,
+      );
+    }
     calls.add('get $paymentId');
     final status =
         statuses[_get < statuses.length ? _get++ : statuses.length - 1];
@@ -260,5 +280,185 @@ void main() {
       'GET /v1/donations/payments/p?locale=ar null null',
       'POST /v1/donations/payments/p/cancel null null',
     ]);
+  });
+
+  group('CR-02: transaction check after an SDK error', () {
+    const sdkError = PaymentResult(
+      isSuccess: false,
+      isCanceled: false,
+      transactionType: 'sync',
+      errorCode: 'NETWORK',
+    );
+
+    test(
+      '(a) error → processing → none: same checkout and key next time',
+      () async {
+        final first = await session.start();
+        final key = session.idempotencyKey;
+        backend
+          ..statuses = ['processing']
+          ..transaction = 'none';
+
+        final result = await session.finish(sdkError);
+
+        expect(result.retryOnSameCheckout, isTrue);
+        expect(result.awaitResult, isFalse);
+        expect(result.payment?.hyperpayTransaction, 'none');
+        expect(backend.calls, ['create', 'get p1', 'get p1 tx']);
+
+        final next = await session.start();
+        expect(next.checkoutId, first.checkoutId);
+        expect(session.idempotencyKey, key);
+        expect(backend.calls.where((c) => c == 'create'), hasLength(1));
+      },
+    );
+
+    test('(b) error → pending → none: same as (a)', () async {
+      final first = await session.start();
+      backend
+        ..statuses = ['pending']
+        ..transaction = 'none';
+
+      final result = await session.finish(sdkError);
+
+      expect(result.retryOnSameCheckout, isTrue);
+      expect(session.checkout, same(first));
+    });
+
+    test('(c) error → failed with a message: no transaction read', () async {
+      await session.start();
+      backend
+        ..statuses = ['failed']
+        ..failureMessage = 'Bank declined.';
+
+      final result = await session.finish(sdkError);
+
+      expect(backend.calls, isNot(contains('get p1 tx')));
+      expect(result.retryOnSameCheckout, isFalse);
+      expect(result.awaitResult, isFalse);
+      expect(result.payment?.failureMessage, 'Bank declined.');
+    });
+
+    test('(d) success that stays processing: no transaction read', () async {
+      await session.start();
+      backend.statuses = ['processing'];
+
+      final result = await session.finish(_submitted);
+
+      expect(backend.calls.where((c) => c == 'get p1'), hasLength(6));
+      expect(backend.calls, isNot(contains('get p1 tx')));
+      expect(result.awaitResult, isFalse);
+    });
+
+    test('(e) async error: no transaction read', () async {
+      await session.start();
+      backend.statuses = ['processing'];
+
+      await session.finish(
+        const PaymentResult(
+          isSuccess: false,
+          isCanceled: false,
+          transactionType: 'async',
+        ),
+      );
+
+      expect(backend.calls, isNot(contains('get p1 tx')));
+    });
+
+    test('(f) cancelled: no read at all', () async {
+      await session.start();
+
+      await session.finish(
+        const PaymentResult(isSuccess: false, isCanceled: true),
+      );
+
+      expect(backend.calls, ['create']);
+    });
+
+    for (final answer in [
+      'in_flight',
+      'done',
+      'unknown',
+      null,
+      'something_new',
+    ]) {
+      test('(g) error → processing → $answer: await the result, new '
+          'checkout and key next time', () async {
+        await session.start();
+        final key = session.idempotencyKey;
+        backend
+          ..statuses = ['processing']
+          ..transaction = answer;
+
+        final result = await session.finish(sdkError);
+
+        expect(result.awaitResult, isTrue);
+        expect(result.retryOnSameCheckout, isFalse);
+        expect(result.paymentId, 'p1'); // (i)
+        expect(session.checkout, isNull);
+
+        await session.start();
+        expect(session.idempotencyKey, isNot(key));
+        expect(backend.calls.where((c) => c == 'create'), hasLength(2));
+        expect(backend.calls, isNot(contains('retry p1')));
+      });
+    }
+
+    test('(h) the transaction read throws: await the result', () async {
+      await session.start();
+      backend
+        ..statuses = ['processing']
+        ..throwOnTransactionRead = true;
+
+      final result = await session.finish(sdkError);
+
+      expect(result.awaitResult, isTrue);
+      expect(result.paymentId, 'p1'); // (i): from the first read
+      expect(result.payment?.status, 'processing');
+    });
+  });
+
+  test('TuaRestBackend builds the payment query from what is set', () async {
+    final paths = <String>[];
+    final rest = TuaRestBackend(
+      checkoutBody: () => const {},
+      send: (method, path, {body, headers}) async {
+        paths.add(path);
+        return const TuaHttpResponse(200, {
+          'paymentId': 'p',
+          'status': 'processing',
+          'hyperpayTransaction': 'in_flight',
+        });
+      },
+    );
+
+    await rest.getPayment('p');
+    await rest.getPayment('p', locale: 'en');
+    await rest.getPayment('p', withTransaction: true);
+    final payment = await rest.getPayment(
+      'p',
+      locale: 'en',
+      withTransaction: true,
+    );
+
+    expect(paths, [
+      '/v1/donations/payments/p',
+      '/v1/donations/payments/p?locale=en',
+      '/v1/donations/payments/p?include=hyperpayTransaction',
+      '/v1/donations/payments/p?locale=en&include=hyperpayTransaction',
+    ]);
+    expect(payment.hyperpayTransaction, 'in_flight');
+  });
+
+  test('TuaPayment.fromJson reads hyperpayTransaction', () {
+    TuaPayment read(Object? value) => TuaPayment.fromJson({
+      'paymentId': 'p',
+      'status': 'processing',
+      'hyperpayTransaction': ?value,
+    });
+    expect(read('none').hyperpayTransaction, 'none');
+    expect(read('in_flight').hyperpayTransaction, 'in_flight');
+    expect(read(null).hyperpayTransaction, isNull);
+    expect(read(42).hyperpayTransaction, isNull); // not a string
   });
 }

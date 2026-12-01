@@ -14,7 +14,14 @@ abstract class TuaCheckoutBackend {
   Future<TuaCheckout> createCheckout({required String idempotencyKey});
 
   /// `GET /v1/donations/payments/{paymentId}` (names in [locale], `en`/`ar`).
-  Future<TuaPayment> getPayment(String paymentId, {String? locale});
+  /// With [withTransaction], also asks for `include=hyperpayTransaction`
+  /// (CR-02): whether HyperPay holds a transaction on the checkout. Only the
+  /// session's check after an SDK error sets it.
+  Future<TuaPayment> getPayment(
+    String paymentId, {
+    String? locale,
+    bool withTransaction = false,
+  });
 
   /// `POST /v1/donations/payments/{paymentId}/retry`: a new checkout for a
   /// `failed` payment.
@@ -96,8 +103,16 @@ class TuaRestBackend implements TuaCheckoutBackend {
   }
 
   @override
-  Future<TuaPayment> getPayment(String paymentId, {String? locale}) async {
-    final query = locale == null ? '' : '?locale=$locale';
+  Future<TuaPayment> getPayment(
+    String paymentId, {
+    String? locale,
+    bool withTransaction = false,
+  }) async {
+    final params = [
+      if (locale != null) 'locale=$locale',
+      if (withTransaction) 'include=hyperpayTransaction',
+    ];
+    final query = params.isEmpty ? '' : '?${params.join('&')}';
     final response = await send(
       'GET',
       '/v1/donations/payments/$paymentId$query',

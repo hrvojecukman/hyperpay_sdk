@@ -31,8 +31,28 @@ class _FakeBackend implements TuaCheckoutBackend {
     );
   }
 
+  /// What the post-error check (`withTransaction`) answers; `'none'` keeps
+  /// the form open as before 2.9.0.
+  String? transaction = 'none';
+  bool throwOnTransactionRead = false;
+
   @override
-  Future<TuaPayment> getPayment(String paymentId, {String? locale}) async {
+  Future<TuaPayment> getPayment(
+    String paymentId, {
+    String? locale,
+    bool withTransaction = false,
+  }) async {
+    if (withTransaction) {
+      log.add('get tx');
+      if (throwOnTransactionRead) {
+        throw TuaBackendException(503, 'unavailable');
+      }
+      return TuaPayment(
+        paymentId: paymentId,
+        status: 'processing',
+        hyperpayTransaction: transaction,
+      );
+    }
     // The first read is the screen's load (program lines), always open.
     final status = _gets++ == 0
         ? 'pending'

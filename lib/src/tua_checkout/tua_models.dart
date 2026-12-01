@@ -112,6 +112,13 @@ class TuaPayment {
   /// The checkout to show the card form again, while `pending`.
   final TuaCheckout? checkout;
 
+  /// CR-02: whether HyperPay holds a transaction on the checkout, as the
+  /// backend reports it with `include=hyperpayTransaction`: `none`,
+  /// `in_flight`, `done` or `unknown` (null when not asked). Raw wire value;
+  /// compared only with `'none'` — anything else is treated as "a charge may
+  /// exist".
+  final String? hyperpayTransaction;
+
   const TuaPayment({
     required this.paymentId,
     required this.status,
@@ -123,6 +130,7 @@ class TuaPayment {
     this.failureReason,
     this.retryAllowed = false,
     this.checkout,
+    this.hyperpayTransaction,
   });
 
   factory TuaPayment.fromJson(Map<String, dynamic> map) {
@@ -142,6 +150,9 @@ class TuaPayment {
       failureReason: failure is Map ? failure['reason']?.toString() : null,
       retryAllowed: retry is Map && retry['allowed'] == true,
       checkout: TuaCheckout.fromPaymentJson(map),
+      hyperpayTransaction: map['hyperpayTransaction'] is String
+          ? map['hyperpayTransaction'] as String
+          : null,
     );
   }
 
@@ -233,7 +244,22 @@ class TuaCheckoutResult {
   /// The payment as the backend reports it after the attempt.
   final TuaPayment? payment;
 
-  const TuaCheckoutResult({required this.sdkResult, this.payment});
+  /// CR-02: the SDK failed and HyperPay holds no transaction on the checkout,
+  /// so the donor may correct the card and pay again on the same checkout
+  /// (same payment, same reference). The screen stays open.
+  final bool retryOnSameCheckout;
+
+  /// CR-02: the SDK failed but a charge may exist (HyperPay has, or may have,
+  /// a transaction). The screen closes with this result and the app shows the
+  /// payment's result instead of letting the donor pay again.
+  final bool awaitResult;
+
+  const TuaCheckoutResult({
+    required this.sdkResult,
+    this.payment,
+    this.retryOnSameCheckout = false,
+    this.awaitResult = false,
+  });
 
   String? get paymentId => payment?.paymentId;
   String? get reference => payment?.reference;

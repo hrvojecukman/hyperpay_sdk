@@ -55,11 +55,14 @@ class TuaCheckoutSession {
 
   void _rotateKey() => _key = _newKey();
 
-  /// Gets the checkout to pay into: retries the last failed payment, or
-  /// creates a checkout. [onOpenCheckouts] decides what happens when the
-  /// donor has too many unfinished donations; without it the
+  /// Gets the checkout to pay into: the one still held (the card form was
+  /// closed, or nothing reached HyperPay), else retries the last failed
+  /// payment, else creates a checkout. [onOpenCheckouts] decides what happens
+  /// when the donor has too many unfinished donations; without it the
   /// [TuaOpenCheckoutsException] is thrown.
   Future<TuaCheckout> start({TuaOpenCheckoutsHandler? onOpenCheckouts}) async {
+    final held = checkout;
+    if (held != null) return held;
     final failed = _failedPaymentId;
     if (failed != null) {
       _failedPaymentId = null;
@@ -153,10 +156,41 @@ class TuaCheckoutSession {
       // Reported as not confirmed below.
     }
 
-    // Still `pending`: nothing was charged (e.g. the SDK rejected the card
-    // before submitting), so the next attempt reuses this checkout and key.
-    if (payment?.status == 'pending' && !sdkResult.isSuccess) {
-      return TuaCheckoutResult(sdkResult: sdkResult, payment: payment);
+    // CR-02: the SDK errored but the payment is still open with no failure.
+    // The card may or may not have reached HyperPay (e.g. a network drop
+    // after sending), so ask whether HyperPay holds a transaction. Only an
+    // explicit `none` keeps the checkout; any other answer, or a failed read,
+    // means a charge may exist: close and let the app show the result.
+    if (!sdkResult.isSuccess &&
+        sdkResult.transactionType != 'async' &&
+        payment != null &&
+        payment.isOpen &&
+        payment.failureMessage == null) {
+      TuaPayment? extra;
+      try {
+        extra = await backend.getPayment(
+          paymentId,
+          locale: locale,
+          withTransaction: true,
+        );
+      } on TuaBackendException {
+        extra = null;
+      }
+      if (extra?.hyperpayTransaction == 'none') {
+        return TuaCheckoutResult(
+          sdkResult: sdkResult,
+          payment: extra,
+          retryOnSameCheckout: true,
+        );
+      }
+      _failedPaymentId = null;
+      _rotateKey();
+      checkout = null;
+      return TuaCheckoutResult(
+        sdkResult: sdkResult,
+        payment: extra ?? payment,
+        awaitResult: true,
+      );
     }
     _failedPaymentId = payment?.status == 'failed' ? paymentId : null;
     _rotateKey();
