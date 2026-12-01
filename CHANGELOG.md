@@ -1,3 +1,13 @@
+## 2.9.0
+
+- **Safe retry after a card error (CR-02).** When the SDK reports an error but the payment is still `pending` or `processing` with no failure, the TUA checkout makes one extra status read with `include=hyperpayTransaction` to ask whether HyperPay holds a transaction.
+  - **`none`:** the checkout and `Idempotency-Key` are kept. The screen shows "The payment didn't go through", and paying again uses the same checkout, so the same payment and reference (`TuaCheckoutResult.retryOnSameCheckout`).
+  - **Anything else** (`in_flight`, `done`, `unknown`, missing, an unrecognised value, or a failed read): a charge may exist. The checkout is dropped, the key is rotated, and the screen closes with a non-paid `TuaCheckoutResult` whose `awaitResult` is true, so the app shows the payment's result instead of letting the donor pay twice.
+  - Successful, asynchronous (3-D Secure) and cancelled results never make the extra read.
+- **Breaking for implementers:** `TuaCheckoutBackend.getPayment` gains `bool withTransaction = false`. `TuaRestBackend` sends it as `include=hyperpayTransaction`. `TuaPayment` gains `hyperpayTransaction`.
+- **`TuaCheckoutSession.start`** returns the checkout it still holds (after a closed card form or a `none` answer) without calling `createCheckout`.
+- **Resolves the 2.8.0 known limitation.**
+
 ## 2.8.0
 
 - **`TuaCheckoutBackend.paymentSubmitted`** (breaking for implementers: add the method). The TUA checkout screen calls it, fire-and-forget, each time the SDK returns a result that is not a cancel, before it confirms the payment with the backend. It passes the payment ID, the checkout the attempt paid into (the AMEX one for an Amex card) and the HyperPay brand. Errors are ignored and the screen never waits for it. `TuaRestBackend` sends it as `POST /v1/donations/payments/{paymentId}/submitted` with `{checkoutId, brand, clientTime}` (change request CR-01: the backend can now move a payment from `pending` to `processing` when the card is submitted).

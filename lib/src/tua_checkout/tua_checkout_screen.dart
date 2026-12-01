@@ -507,6 +507,21 @@ class _TuaCheckoutScreenState extends State<TuaCheckoutScreen> {
         if (mounted) Navigator.of(context).pop(result);
         return;
       }
+      if (result.awaitResult) {
+        // A charge may exist (CR-02): close and let the app show the result,
+        // so the donor can't pay twice.
+        Navigator.of(context).pop(result);
+        return;
+      }
+      if (result.retryOnSameCheckout) {
+        // Nothing reached HyperPay (CR-02): correct the card and pay again on
+        // the same checkout.
+        setState(() {
+          _payState = _PayState.idle;
+          _declined = _s.paymentFailed;
+        });
+        return;
+      }
       final payment = result.payment;
       if (payment?.failureMessage == null) {
         debugPrint(

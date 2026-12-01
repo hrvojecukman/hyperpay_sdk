@@ -53,7 +53,7 @@ dependencies:
   hyperpay_sdk:
     git:
       url: https://github.com/Tkiyet-Um-Ali/hyperpay_sdk.git
-      ref: v2.7.0
+      ref: v2.9.0
 ```
 
 Then run:
@@ -280,7 +280,7 @@ final backend = TuaRestBackend(
 );
 ```
 
-To use something other than REST, implement `TuaCheckoutBackend` yourself (`createCheckout`, `getPayment`, `retryPayment`, `cancelPayment`) and throw `TuaBackendException` for error answers.
+To use something other than REST, implement `TuaCheckoutBackend` yourself (`createCheckout`, `getPayment` with its `withTransaction` flag, `retryPayment`, `cancelPayment`, `paymentSubmitted`) and throw `TuaBackendException` for error answers.
 
 ### 2. Open the screen
 
@@ -335,6 +335,9 @@ The plugin's `validateCard` runs as a second check before the card is submitted.
 - **Idempotency-Key:** one per payment attempt. When the donor closes the card form and tries again, the same key returns the same checkout. A new key is used after a payment succeeds or fails, or when the backend says the key was already used or has expired.
 - **Confirmed results:** after the SDK returns, the screen reads `GET /v1/donations/payments/{id}`, repeating briefly while it is `pending` or `processing`. The SDK's own success only means the payment was submitted. Only `succeeded` closes the screen as paid.
 - **Declines:** a red box shows the backend's message, for example "Your bank declined the payment. Try another card." The next attempt retries the same payment (`POST .../retry`) instead of opening another checkout.
+- **SDK errors:** when the SDK reports an error but the payment is still open, the screen asks the backend whether HyperPay holds a transaction (`GET .../payments/{id}?include=hyperpayTransaction`).
+  - **`none`:** the form stays with "The payment didn't go through", and paying again uses the same checkout (same payment and reference). The result has `retryOnSameCheckout`.
+  - **Anything else, or a failed read:** a charge may exist, so the screen closes with a non-paid result whose `awaitResult` is true. Show the payment's result rather than letting the donor pay again.
 - **Unfinished donations:** on `429 payments.too_many_open_checkouts` the donor chooses between continuing the oldest unfinished donation or cancelling it (`POST .../cancel`) and starting this one. Pass `onOpenCheckouts` to decide in code.
 - **Amex:** paid through the backend's separate Amex checkout (`hyperpay.amex`).
 
