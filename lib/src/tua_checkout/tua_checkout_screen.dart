@@ -407,6 +407,12 @@ class _TuaCheckoutScreenState extends State<TuaCheckoutScreen> {
         shopperResultUrl: widget.shopperResultUrl,
         tokenize: widget.allowSaveCard && _saveCard,
       ),
+      usedFor: (checkout) => (
+        checkoutId: brand == CardBrand.amex
+            ? checkout.amexCheckoutId!
+            : checkout.checkoutId,
+        brand: brand.hyperpayBrand,
+      ),
     );
   }
 
@@ -446,14 +452,32 @@ class _TuaCheckoutScreenState extends State<TuaCheckoutScreen> {
               )
             : null,
       ),
+      usedFor: (checkout) => (checkoutId: checkout.checkoutId, brand: brand),
     );
     if (mounted) setState(() => _wallet = null);
   }
 
   /// Runs one payment attempt and confirms it with the backend.
-  Future<void> _pay(
-    Future<PaymentResult> Function(TuaCheckout checkout) submit,
+  Future<void> _notifySubmitted(
+    String paymentId,
+    String checkoutId,
+    String brand,
   ) async {
+    try {
+      await widget.backend.paymentSubmitted(
+        paymentId,
+        checkoutId: checkoutId,
+        brand: brand,
+      );
+    } catch (_) {
+      // Report-only: a lost signal changes nothing for the donor.
+    }
+  }
+
+  Future<void> _pay(
+    Future<PaymentResult> Function(TuaCheckout checkout) submit, {
+    required _Used Function(TuaCheckout checkout) usedFor,
+  }) async {
     setState(() => _payState = _PayState.processing);
     try {
       final checkout =
@@ -462,10 +486,17 @@ class _TuaCheckoutScreenState extends State<TuaCheckoutScreen> {
             onOpenCheckouts: widget.onOpenCheckouts ?? _askOpenCheckouts,
           );
       _checkout = checkout;
+      final used = usedFor(checkout);
       final sdkResult = await submit(checkout);
       if (sdkResult.isCanceled) {
         if (mounted) setState(() => _payState = _PayState.idle);
         return;
+      }
+      // The card reached HyperPay: tell the backend now (CR-01), before the
+      // result is confirmed. Never awaited, never fails the payment.
+      final paymentId = checkout.paymentId;
+      if (paymentId != null) {
+        unawaited(_notifySubmitted(paymentId, used.checkoutId, used.brand));
       }
       final result = await _session.finish(sdkResult, locale: _locale);
       if (!mounted) return;
@@ -1502,3 +1533,6 @@ class _SaveCardToggle extends StatelessWidget {
     );
   }
 }
+
+/// The checkout and brand one payment attempt used (for the CR-01 signal).
+typedef _Used = ({String checkoutId, String brand});
