@@ -51,6 +51,13 @@ class _FakeBackend implements TuaCheckoutBackend {
   @override
   Future<void> cancelPayment(String paymentId) async =>
       calls.add('cancel $paymentId');
+
+  @override
+  Future<void> paymentSubmitted(
+    String paymentId, {
+    required String checkoutId,
+    String? brand,
+  }) async => calls.add('submitted $paymentId $checkoutId $brand');
 }
 
 const _submitted = PaymentResult(isSuccess: true, isCanceled: false);

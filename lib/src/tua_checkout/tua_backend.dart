@@ -22,6 +22,21 @@ abstract class TuaCheckoutBackend {
 
   /// `POST /v1/donations/payments/{paymentId}/cancel`.
   Future<void> cancelPayment(String paymentId);
+
+  /// `POST /v1/donations/payments/{paymentId}/submitted`.
+  ///
+  /// Called once each time the donor hands a card or wallet to HyperPay for
+  /// [paymentId] (the SDK returned and the result is not a cancel), before
+  /// the result is confirmed with the backend. [checkoutId] is the checkout
+  /// the attempt paid into (the AMEX one for an Amex card). [brand] is the
+  /// HyperPay brand (`VISA`, `MASTER`, `AMEX`, `APPLEPAY`, `GOOGLEPAY`).
+  ///
+  /// Fire-and-forget: the screen does not wait for it and ignores its errors.
+  Future<void> paymentSubmitted(
+    String paymentId, {
+    required String checkoutId,
+    String? brand,
+  });
 }
 
 /// A decoded HTTP answer for [TuaRestBackend].
@@ -106,6 +121,28 @@ class TuaRestBackend implements TuaCheckoutBackend {
       '/v1/donations/payments/$paymentId/cancel',
     );
     _json(response);
+  }
+
+  @override
+  Future<void> paymentSubmitted(
+    String paymentId, {
+    required String checkoutId,
+    String? brand,
+  }) async {
+    try {
+      // The answer is ignored: the signal is report-only.
+      await send(
+        'POST',
+        '/v1/donations/payments/$paymentId/submitted',
+        body: {
+          'checkoutId': checkoutId,
+          if (brand != null) 'brand': brand,
+          'clientTime': DateTime.now().toUtc().toIso8601String(),
+        },
+      );
+    } catch (_) {
+      // Never surfaces: a lost signal is recovered by the backend's checker.
+    }
   }
 
   TuaCheckout _checkout(TuaHttpResponse response) {
