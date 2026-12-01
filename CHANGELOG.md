@@ -1,7 +1,7 @@
 ## 2.8.0
 
 - **`TuaCheckoutBackend.paymentSubmitted`** (breaking for implementers: add the method). The TUA checkout screen calls it, fire-and-forget, each time the SDK returns a result that is not a cancel, before it confirms the payment with the backend. It passes the payment ID, the checkout the attempt paid into (the AMEX one for an Amex card) and the HyperPay brand. Errors are ignored and the screen never waits for it. `TuaRestBackend` sends it as `POST /v1/donations/payments/{paymentId}/submitted` with `{checkoutId, brand, clientTime}` (change request CR-01: the backend can now move a payment from `pending` to `processing` when the card is submitted).
-- **Known limitation:** after an SDK error, a payment that now reads `processing` (because of this signal) still leads to a new checkout and the "not confirmed" message, as in 2.7.0. Keeping the same checkout waits for the backend to say whether `processing` came from the signal or from HyperPay.
+- **Known limitation:** after an SDK error, a payment that now reads `processing` (because of this signal) still leads to a new checkout and the "not confirmed" message, as in 2.7.0. Keeping the same checkout is only safe when HyperPay holds no transaction on it (the SDK can error after the card was sent), and the status read can't say that yet; a follow-up backend change (`hyperpayTransaction: none | in_flight | done`) would allow it.
 
 ## 2.7.0
 
