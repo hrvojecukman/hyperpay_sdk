@@ -65,6 +65,10 @@ class TuaStrings {
     'Save this card for future donations',
     'احفظ هذه البطاقة للتبرعات القادمة',
   );
+  String get savedCards => _t('Saved cards', 'البطاقات المحفوظة');
+  String get useNewCard => _t('Use a new card', 'استخدام بطاقة جديدة');
+  String cardExpires(String mm, String yy) =>
+      _t('Expires $mm/$yy', 'تنتهي $mm/$yy');
   String get expiryError =>
       _t('Invalid expiry date', 'تاريخ الانتهاء غير صحيح');
   String get cvvError => _t('Invalid CVV', 'رمز CVV غير صحيح');

@@ -145,6 +145,12 @@ class _TuaCheckoutScreenState extends State<TuaCheckoutScreen> {
   String? _wallet; // wallet being paid with, if any
   String? _declined;
 
+  // Saved cards (tokens) attached to the checkout. When a token is selected the
+  // form collects CVV only and pays with [HyperpaySdk.payWithToken]; otherwise
+  // the new-card form is shown. Token id / CVV are never logged (SEC-01).
+  List<StoredToken> _savedCards = const [];
+  StoredToken? _selectedToken;
+
   @override
   void initState() {
     super.initState();
@@ -173,10 +179,13 @@ class _TuaCheckoutScreenState extends State<TuaCheckoutScreen> {
         onOpenCheckouts: widget.onOpenCheckouts ?? _askOpenCheckouts,
       );
       final payment = await _readPayment(checkout);
+      final cards = await _savedCardsFor(checkout);
       if (!mounted) return;
       setState(() {
         _checkout = checkout;
         _payment = payment;
+        _savedCards = cards;
+        _selectedToken = cards.isNotEmpty ? cards.first : null;
         _loading = false;
       });
     } catch (e) {
@@ -262,6 +271,21 @@ class _TuaCheckoutScreenState extends State<TuaCheckoutScreen> {
     } catch (e) {
       debugPrint('[TuaCheckout] Could not read the payment lines: $e');
       return null;
+    }
+  }
+
+  /// The donor's saved card tokens attached to this checkout
+  /// (`registrations[n]`). Never blocks or fails the screen: any error → no
+  /// saved cards, so the new-card form shows. No token id is ever logged.
+  Future<List<StoredToken>> _savedCardsFor(TuaCheckout checkout) async {
+    try {
+      final info = await HyperpaySdk.getCheckoutInfo(
+        checkoutId: checkout.checkoutId,
+      );
+      return info.tokens.where((t) => t.isCard).toList(growable: false);
+    } catch (e) {
+      debugPrint('[TuaCheckout] saved cards unavailable');
+      return const [];
     }
   }
 
@@ -413,6 +437,35 @@ class _TuaCheckoutScreenState extends State<TuaCheckoutScreen> {
             : checkout.checkoutId,
         brand: brand.hyperpayBrand,
       ),
+    );
+  }
+
+  bool _isAmexBrand(String brand) => brand.toUpperCase() == 'AMEX';
+
+  /// Pays with a selected saved card: CVV only, then
+  /// [HyperpaySdk.payWithToken]. The token id and CVV are never logged.
+  Future<void> _payWithSavedCard(StoredToken token) async {
+    if (_payState != _PayState.idle) return;
+    FocusScope.of(context).unfocus();
+    final cvvLen = _isAmexBrand(token.paymentBrand) ? 4 : 3;
+    final cvvOk =
+        RegExp(r'^\d+$').hasMatch(_cvv.text) && _cvv.text.length == cvvLen;
+    setState(() {
+      _errors.clear();
+      if (!cvvOk) _errors[_Field.cvv] = _s.cvvError;
+      _declined = null;
+    });
+    if (!cvvOk) return;
+    await _pay(
+      (checkout) => HyperpaySdk.payWithToken(
+        checkoutId: checkout.checkoutId,
+        tokenId: token.tokenId,
+        brand: token.paymentBrand,
+        cvv: _cvv.text,
+        shopperResultUrl: widget.shopperResultUrl,
+      ),
+      usedFor: (checkout) =>
+          (checkoutId: checkout.checkoutId, brand: token.paymentBrand),
     );
   }
 
@@ -635,9 +688,13 @@ class _TuaCheckoutScreenState extends State<TuaCheckoutScreen> {
   }
 
   Widget _form(TuaStrings s) {
-    final amex = _brand == CardBrand.amex;
     final busy = _payState != _PayState.idle;
     final wallets = _wallets;
+    final token = _selectedToken;
+    // CVV width follows the selected saved card's brand, else the typed card.
+    final amex = token != null
+        ? _isAmexBrand(token.paymentBrand)
+        : _brand == CardBrand.amex;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -656,90 +713,134 @@ class _TuaCheckoutScreenState extends State<TuaCheckoutScreen> {
           ],
           _OrDivider(text: s.orByCard),
         ],
-        const SizedBox(height: 14),
-        _TuaField(
-          label: s.cardNumber,
-          controller: _number,
-          hint: '0000 0000 0000 0000',
-          error: _errors[_Field.number],
-          ltr: true,
-          keyboardType: TextInputType.number,
-          formatters: [CardNumberFormatter()],
-          autofillHints: const [AutofillHints.creditCardNumber],
-          letterSpacing: 1,
-          enabled: !busy,
-          trailing: _brand?.label,
-          onChanged: (_) => _clearError(_Field.number),
-        ),
-        const SizedBox(height: 16),
-        _TuaField(
-          label: s.cardHolder,
-          controller: _holder,
-          hint: s.cardHolderPlaceholder,
-          error: _errors[_Field.holder],
-          keyboardType: TextInputType.name,
-          textCapitalization: TextCapitalization.words,
-          autofillHints: const [AutofillHints.creditCardName],
-          enabled: !busy,
-          onChanged: (value) {
-            final error = _holderError(value);
-            setState(() {
+        // Saved cards (tokens) when the checkout carries any — select one and
+        // enter CVV only, or choose "use a new card" for the full form.
+        if (_savedCards.isNotEmpty) ...[
+          const SizedBox(height: 14),
+          _SavedCardsList(
+            s: s,
+            cards: _savedCards,
+            selected: token,
+            enabled: !busy,
+            onSelect: (t) => setState(() {
+              _selectedToken = t;
+              _errors.clear();
               _declined = null;
-              if (error == null) {
-                _errors.remove(_Field.holder);
-              } else {
-                _errors[_Field.holder] = error;
-              }
-            });
-          },
-        ),
-        const SizedBox(height: 16),
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Expanded(
-              child: _TuaField(
-                label: s.expiry,
-                controller: _expiry,
-                hint: s.expiryPlaceholder,
-                error: _errors[_Field.expiry],
-                ltr: true,
-                keyboardType: TextInputType.number,
-                formatters: [ExpiryFormatter()],
-                autofillHints: const [AutofillHints.creditCardExpirationDate],
-                enabled: !busy,
-                onChanged: (_) => _clearError(_Field.expiry),
+              _cvv.clear();
+            }),
+            onUseNewCard: () => setState(() {
+              _selectedToken = null;
+              _errors.clear();
+              _declined = null;
+              _cvv.clear();
+            }),
+          ),
+        ],
+        const SizedBox(height: 14),
+        if (token != null)
+          // A saved card is selected → CVV only.
+          _TuaField(
+            label: s.cvv,
+            controller: _cvv,
+            hint: amex ? '1234' : '123',
+            error: _errors[_Field.cvv],
+            helper: s.cvvHint(amex: amex),
+            ltr: true,
+            keyboardType: TextInputType.number,
+            formatters: [
+              FilteringTextInputFormatter.digitsOnly,
+              LengthLimitingTextInputFormatter(amex ? 4 : 3),
+            ],
+            autofillHints: const [AutofillHints.creditCardSecurityCode],
+            letterSpacing: 3,
+            enabled: !busy,
+            onChanged: (_) => _clearError(_Field.cvv),
+          )
+        else ...[
+          _TuaField(
+            label: s.cardNumber,
+            controller: _number,
+            hint: '0000 0000 0000 0000',
+            error: _errors[_Field.number],
+            ltr: true,
+            keyboardType: TextInputType.number,
+            formatters: [CardNumberFormatter()],
+            autofillHints: const [AutofillHints.creditCardNumber],
+            letterSpacing: 1,
+            enabled: !busy,
+            trailing: _brand?.label,
+            onChanged: (_) => _clearError(_Field.number),
+          ),
+          const SizedBox(height: 16),
+          _TuaField(
+            label: s.cardHolder,
+            controller: _holder,
+            hint: s.cardHolderPlaceholder,
+            error: _errors[_Field.holder],
+            keyboardType: TextInputType.name,
+            textCapitalization: TextCapitalization.words,
+            autofillHints: const [AutofillHints.creditCardName],
+            enabled: !busy,
+            onChanged: (value) {
+              final error = _holderError(value);
+              setState(() {
+                _declined = null;
+                if (error == null) {
+                  _errors.remove(_Field.holder);
+                } else {
+                  _errors[_Field.holder] = error;
+                }
+              });
+            },
+          ),
+          const SizedBox(height: 16),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: _TuaField(
+                  label: s.expiry,
+                  controller: _expiry,
+                  hint: s.expiryPlaceholder,
+                  error: _errors[_Field.expiry],
+                  ltr: true,
+                  keyboardType: TextInputType.number,
+                  formatters: [ExpiryFormatter()],
+                  autofillHints: const [AutofillHints.creditCardExpirationDate],
+                  enabled: !busy,
+                  onChanged: (_) => _clearError(_Field.expiry),
+                ),
               ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: _TuaField(
-                label: s.cvv,
-                controller: _cvv,
-                hint: amex ? '1234' : '123',
-                error: _errors[_Field.cvv],
-                helper: s.cvvHint(amex: amex),
-                ltr: true,
-                keyboardType: TextInputType.number,
-                formatters: [
-                  FilteringTextInputFormatter.digitsOnly,
-                  LengthLimitingTextInputFormatter(amex ? 4 : 3),
-                ],
-                autofillHints: const [AutofillHints.creditCardSecurityCode],
-                letterSpacing: 3,
-                enabled: !busy,
-                onChanged: (_) => _clearError(_Field.cvv),
+              const SizedBox(width: 12),
+              Expanded(
+                child: _TuaField(
+                  label: s.cvv,
+                  controller: _cvv,
+                  hint: amex ? '1234' : '123',
+                  error: _errors[_Field.cvv],
+                  helper: s.cvvHint(amex: amex),
+                  ltr: true,
+                  keyboardType: TextInputType.number,
+                  formatters: [
+                    FilteringTextInputFormatter.digitsOnly,
+                    LengthLimitingTextInputFormatter(amex ? 4 : 3),
+                  ],
+                  autofillHints: const [AutofillHints.creditCardSecurityCode],
+                  letterSpacing: 3,
+                  enabled: !busy,
+                  onChanged: (_) => _clearError(_Field.cvv),
+                ),
               ),
+            ],
+          ),
+          if (widget.allowSaveCard) ...[
+            const SizedBox(height: 12),
+            _SaveCardToggle(
+              label: s.saveCard,
+              value: _saveCard,
+              onChanged: busy ? null : (v) => setState(() => _saveCard = v),
             ),
           ],
-        ),
-        if (widget.allowSaveCard) ...[
-          const SizedBox(height: 12),
-          _SaveCardToggle(
-            label: s.saveCard,
-            value: _saveCard,
-            onChanged: busy ? null : (v) => setState(() => _saveCard = v),
-          ),
         ],
         if (_declined != null) ...[
           const SizedBox(height: 16),
@@ -752,7 +853,9 @@ class _TuaCheckoutScreenState extends State<TuaCheckoutScreen> {
           paid: s.paid,
           state: _wallet == null ? _payState : _PayState.idle,
           enabled: !busy,
-          onPressed: _payByCard,
+          onPressed: token != null
+              ? () => _payWithSavedCard(token)
+              : _payByCard,
         ),
         const SizedBox(height: 16),
         _Trust(text: s.trust),
@@ -1283,6 +1386,149 @@ class _WalletButton extends StatelessWidget {
 }
 
 // ------------------------------------------------------------------ bits
+
+/// The donor's saved cards, each selectable, plus a "use a new card" row.
+class _SavedCardsList extends StatelessWidget {
+  const _SavedCardsList({
+    required this.s,
+    required this.cards,
+    required this.selected,
+    required this.enabled,
+    required this.onSelect,
+    required this.onUseNewCard,
+  });
+
+  final TuaStrings s;
+  final List<StoredToken> cards;
+  final StoredToken? selected;
+  final bool enabled;
+  final ValueChanged<StoredToken> onSelect;
+  final VoidCallback onUseNewCard;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          s.savedCards,
+          style: TuaText.cairo(
+            size: 13,
+            weight: FontWeight.w700,
+            color: TuaColors.muted,
+          ),
+        ),
+        const SizedBox(height: 8),
+        for (final c in cards) ...[
+          _SavedCardTile(
+            selected: selected?.tokenId == c.tokenId,
+            enabled: enabled,
+            onTap: () => onSelect(c),
+            title: '${_brandLabel(c.paymentBrand)}  •••• ${c.cardLast4Digits ?? ''}',
+            subtitle: _expiryText(c),
+          ),
+          const SizedBox(height: 8),
+        ],
+        _SavedCardTile(
+          selected: selected == null,
+          enabled: enabled,
+          onTap: onUseNewCard,
+          title: s.useNewCard,
+          icon: Icons.add_card_outlined,
+        ),
+      ],
+    );
+  }
+
+  String _brandLabel(String brand) {
+    final b = brand.toUpperCase();
+    if (b == 'MASTER') return 'Mastercard';
+    if (b.isEmpty) return 'Card';
+    return b[0] + b.substring(1).toLowerCase();
+  }
+
+  String? _expiryText(StoredToken c) {
+    final mm = c.cardExpiryMonth;
+    final yy = c.cardExpiryYear;
+    if (mm == null || yy == null) return null;
+    final y2 = yy.length >= 2 ? yy.substring(yy.length - 2) : yy;
+    return s.cardExpires(mm.padLeft(2, '0'), y2);
+  }
+}
+
+class _SavedCardTile extends StatelessWidget {
+  const _SavedCardTile({
+    required this.selected,
+    required this.enabled,
+    required this.onTap,
+    required this.title,
+    this.subtitle,
+    this.icon = Icons.credit_card,
+  });
+
+  final bool selected;
+  final bool enabled;
+  final VoidCallback onTap;
+  final String title;
+  final String? subtitle;
+  final IconData icon;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      selected: selected,
+      child: InkWell(
+        onTap: enabled ? onTap : null,
+        borderRadius: BorderRadius.circular(12),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          decoration: BoxDecoration(
+            color: selected ? TuaColors.field : TuaColors.surface,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: selected ? TuaColors.brand : TuaColors.line,
+              width: selected ? 1.6 : 1,
+            ),
+          ),
+          child: Row(
+            children: [
+              Icon(icon, size: 22, color: TuaColors.ink),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: TuaText.cairo(
+                        size: 14,
+                        weight: FontWeight.w700,
+                        color: TuaColors.ink,
+                      ),
+                    ),
+                    if (subtitle != null)
+                      Text(
+                        subtitle!,
+                        style: TuaText.cairo(size: 12, color: TuaColors.muted),
+                      ),
+                  ],
+                ),
+              ),
+              Icon(
+                selected
+                    ? Icons.radio_button_checked
+                    : Icons.radio_button_unchecked,
+                size: 20,
+                color: selected ? TuaColors.brand : TuaColors.line,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
 
 class _OrDivider extends StatelessWidget {
   const _OrDivider({required this.text});
