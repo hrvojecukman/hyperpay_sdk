@@ -192,6 +192,24 @@ class TuaCheckoutSession {
         awaitResult: true,
       );
     }
+    // The card was submitted successfully but HyperPay is still confirming the
+    // charge (`processing`) after the poll window. The charge is in flight, so
+    // never tell the donor it failed and never let them pay again here: close
+    // and let the app's result screen keep reading the status to its end.
+    if (sdkResult.isSuccess &&
+        payment != null &&
+        payment.status == 'processing' &&
+        payment.failureMessage == null) {
+      _failedPaymentId = null;
+      _rotateKey();
+      checkout = null;
+      return TuaCheckoutResult(
+        sdkResult: sdkResult,
+        payment: payment,
+        awaitResult: true,
+      );
+    }
+
     _failedPaymentId = payment?.status == 'failed' ? paymentId : null;
     _rotateKey();
     checkout = null;

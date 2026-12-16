@@ -43,6 +43,8 @@ class TuaCheckoutScreen extends StatefulWidget {
     this.merchantName = 'Tkiyet Um Ali',
     this.countryCode = 'JO',
     this.onOpenCheckouts,
+    this.pollAttempts = 6,
+    this.pollInterval = const Duration(seconds: 2),
   });
 
   /// The Tua backend calls, made with your app's authenticated client.
@@ -80,6 +82,13 @@ class TuaCheckoutScreen extends StatefulWidget {
   /// donor to continue one or start over.
   final TuaOpenCheckoutsHandler? onOpenCheckouts;
 
+  /// After a submitted payment, how many times to re-read a backend status
+  /// that is still `pending`/`processing` before handing off, and how long to
+  /// wait between reads. The defaults give a ~12 s window; raise them to wait
+  /// longer for a slow confirmation.
+  final int pollAttempts;
+  final Duration pollInterval;
+
   /// Pushes the screen and returns the result, or `null` when the donor
   /// leaves without paying. Use [TuaCheckoutResult.isPaid]: it is confirmed
   /// by the backend.
@@ -95,6 +104,8 @@ class TuaCheckoutScreen extends StatefulWidget {
     String merchantName = 'Tkiyet Um Ali',
     String countryCode = 'JO',
     TuaOpenCheckoutsHandler? onOpenCheckouts,
+    int pollAttempts = 6,
+    Duration pollInterval = const Duration(seconds: 2),
   }) {
     return Navigator.of(context).push<TuaCheckoutResult>(
       MaterialPageRoute(
@@ -109,6 +120,8 @@ class TuaCheckoutScreen extends StatefulWidget {
           merchantName: merchantName,
           countryCode: countryCode,
           onOpenCheckouts: onOpenCheckouts,
+          pollAttempts: pollAttempts,
+          pollInterval: pollInterval,
         ),
       ),
     );
@@ -126,7 +139,11 @@ class _TuaCheckoutScreenState extends State<TuaCheckoutScreen> {
   late String _locale = widget.locale;
   TuaStrings get _s => TuaStrings(_locale);
 
-  late final _session = TuaCheckoutSession(widget.backend);
+  late final _session = TuaCheckoutSession(
+    widget.backend,
+    pollAttempts: widget.pollAttempts,
+    pollInterval: widget.pollInterval,
+  );
   TuaCheckout? _checkout;
   TuaPayment? _payment;
   bool _loading = true;

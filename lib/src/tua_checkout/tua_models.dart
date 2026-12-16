@@ -249,9 +249,11 @@ class TuaCheckoutResult {
   /// (same payment, same reference). The screen stays open.
   final bool retryOnSameCheckout;
 
-  /// CR-02: the SDK failed but a charge may exist (HyperPay has, or may have,
-  /// a transaction). The screen closes with this result and the app shows the
-  /// payment's result instead of letting the donor pay again.
+  /// A charge is in flight and its outcome isn't known yet, so the screen
+  /// closes with this result and the app shows the payment's result (which
+  /// keeps polling) instead of letting the donor pay again. Set when the SDK
+  /// failed but a charge may exist (CR-02), or when the card was submitted
+  /// successfully and the backend is still `processing` after the poll window.
   final bool awaitResult;
 
   const TuaCheckoutResult({

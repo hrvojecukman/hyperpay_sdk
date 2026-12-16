@@ -107,6 +107,23 @@ void main() {
     },
   );
 
+  test('pollAttempts bounds how many times a still-open payment is read',
+      () async {
+    final tight = TuaCheckoutSession(
+      backend,
+      newIdempotencyKey: () => 'k',
+      pollAttempts: 2,
+      pollInterval: Duration.zero,
+    );
+    await tight.start();
+    backend.statuses = ['processing'];
+
+    final result = await tight.finish(_submitted);
+
+    expect(backend.calls.where((c) => c == 'get p1'), hasLength(2));
+    expect(result.awaitResult, isTrue);
+  });
+
   test('an SDK success the backend reports failed is not paid; next '
       'attempt retries the same payment', () async {
     await session.start();
@@ -339,15 +356,37 @@ void main() {
       expect(result.payment?.failureMessage, 'Bank declined.');
     });
 
-    test('(d) success that stays processing: no transaction read', () async {
+    test('(d) success that stays processing after the poll window: hand off '
+        'to the result screen, no transaction read', () async {
+      final key = session.idempotencyKey;
       await session.start();
       backend.statuses = ['processing'];
 
       final result = await session.finish(_submitted);
 
+      // Polled the full window, then handed off instead of calling it failed.
       expect(backend.calls.where((c) => c == 'get p1'), hasLength(6));
       expect(backend.calls, isNot(contains('get p1 tx')));
+      expect(result.awaitResult, isTrue);
+      expect(result.retryOnSameCheckout, isFalse);
+      expect(result.payment?.status, 'processing');
+      // The charge is in flight: drop the checkout and rotate the key so the
+      // donor can't pay again on it.
+      expect(session.checkout, isNull);
+      await session.start();
+      expect(session.idempotencyKey, isNot(key));
+    });
+
+    test('(d2) success the backend confirms within the window is paid, not '
+        'handed off', () async {
+      await session.start();
+      backend.statuses = ['processing', 'succeeded'];
+
+      final result = await session.finish(_submitted);
+
+      expect(result.isPaid, isTrue);
       expect(result.awaitResult, isFalse);
+      expect(backend.calls.where((c) => c == 'get p1'), hasLength(2));
     });
 
     test('(e) async error: no transaction read', () async {
